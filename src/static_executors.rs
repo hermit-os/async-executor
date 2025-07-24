@@ -1,13 +1,13 @@
 use crate::{debug_state, Executor, LocalExecutor, State};
 use async_task::{Builder, Runnable, Task};
-use slab::Slab;
-use std::{
+use core::{
     cell::UnsafeCell,
     fmt,
     future::Future,
     marker::PhantomData,
     panic::{RefUnwindSafe, UnwindSafe},
 };
+use slab::Slab;
 
 impl Executor<'static> {
     /// Consumes the [`Executor`] and intentionally leaks it.
@@ -40,7 +40,7 @@ impl Executor<'static> {
         // lifetime so this isn't an arbitrary lifetime extension.
         let state: &'static State = unsafe { &*ptr };
 
-        std::mem::forget(self);
+        core::mem::forget(self);
 
         let mut active = state.active.lock().unwrap();
         if !active.is_empty() {
@@ -54,7 +54,7 @@ impl Executor<'static> {
 
         // SAFETY: StaticExecutor has the same memory layout as State as it's repr(transparent).
         // The lifetime is not altered: 'static -> 'static.
-        let static_executor: &'static StaticExecutor = unsafe { std::mem::transmute(state) };
+        let static_executor: &'static StaticExecutor = unsafe { core::mem::transmute(state) };
         static_executor
     }
 }
@@ -90,7 +90,7 @@ impl LocalExecutor<'static> {
         // lifetime so this isn't an arbitrary lifetime extension.
         let state: &'static State = unsafe { &*ptr };
 
-        std::mem::forget(self);
+        core::mem::forget(self);
 
         let mut active = state.active.lock().unwrap();
         if !active.is_empty() {
@@ -104,7 +104,7 @@ impl LocalExecutor<'static> {
 
         // SAFETY: StaticLocalExecutor has the same memory layout as State as it's repr(transparent).
         // The lifetime is not altered: 'static -> 'static.
-        let static_executor: &'static StaticLocalExecutor = unsafe { std::mem::transmute(state) };
+        let static_executor: &'static StaticLocalExecutor = unsafe { core::mem::transmute(state) };
         static_executor
     }
 }

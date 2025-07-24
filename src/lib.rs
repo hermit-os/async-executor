@@ -40,14 +40,18 @@
 #![cfg_attr(docsrs, feature(doc_cfg, doc_auto_cfg))]
 #![allow(clippy::unused_unit)] // false positive fixed in Rust 1.89
 
-use std::fmt;
-use std::marker::PhantomData;
-use std::panic::{RefUnwindSafe, UnwindSafe};
-use std::pin::Pin;
-use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
-use std::task::{Context, Poll, Waker};
+extern crate alloc;
+
+use alloc::rc::Rc;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::fmt;
+use core::marker::PhantomData;
+use core::panic::{RefUnwindSafe, UnwindSafe};
+use core::pin::Pin;
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use core::task::{Context, Poll, Waker};
+use std::sync::{Mutex, MutexGuard, RwLock, TryLockError};
 
 use async_task::{Builder, Runnable};
 use concurrent_queue::ConcurrentQueue;
@@ -93,7 +97,7 @@ pub struct Executor<'a> {
     state: AtomicPtr<State>,
 
     /// Makes the `'a` lifetime invariant.
-    _marker: PhantomData<std::cell::UnsafeCell<&'a ()>>,
+    _marker: PhantomData<core::cell::UnsafeCell<&'a ()>>,
 }
 
 // SAFETY: Executor stores no thread local state that can be accessed via other thread.
@@ -122,7 +126,7 @@ impl<'a> Executor<'a> {
     /// ```
     pub const fn new() -> Self {
         Executor {
-            state: AtomicPtr::new(std::ptr::null_mut()),
+            state: AtomicPtr::new(core::ptr::null_mut()),
             _marker: PhantomData,
         }
     }
@@ -364,7 +368,7 @@ impl<'a> Executor<'a> {
             // TODO: Switch this to use cast_mut once the MSRV can be bumped past 1.65
             let ptr = Arc::into_raw(state) as *mut State;
             if let Err(actual) = atomic_ptr.compare_exchange(
-                std::ptr::null_mut(),
+                core::ptr::null_mut(),
                 ptr,
                 Ordering::AcqRel,
                 Ordering::Acquire,
@@ -399,7 +403,7 @@ impl<'a> Executor<'a> {
         // Arc when accessed through state_ptr.
         let arc = unsafe { Arc::from_raw(self.state_ptr()) };
         let clone = arc.clone();
-        std::mem::forget(arc);
+        core::mem::forget(arc);
         clone
     }
 }
