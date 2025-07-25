@@ -38,6 +38,7 @@
     html_logo_url = "https://raw.githubusercontent.com/smol-rs/smol/master/assets/images/logo_fullsize_transparent.png"
 )]
 #![cfg_attr(docsrs, feature(doc_cfg, doc_auto_cfg))]
+#![cfg_attr(not(feature = "std"), no_std)]
 #![allow(clippy::unused_unit)] // false positive fixed in Rust 1.89
 
 extern crate alloc;
@@ -258,6 +259,9 @@ where
         let state = self.state_as_arc();
         let future = AsyncCallOnDrop::new(future, move || drop(state.active().try_remove(index)));
 
+        let builder = Builder::new();
+        #[cfg(feature = "std")]
+        let builder = builder.propagate_panic(true);
         // Create the task and register it in the set of active tasks.
         //
         // SAFETY:
@@ -280,9 +284,7 @@ where
         // `self.schedule()` is `Send`, `Sync` and `'static`, as checked below.
         // Therefore we do not need to worry about what is done with the
         // `Waker`.
-        let (runnable, task) = Builder::new()
-            .propagate_panic(true)
-            .spawn_unchecked(|()| future, self.schedule());
+        let (runnable, task) = builder.spawn_unchecked(|()| future, self.schedule());
         entry.insert(runnable.waker());
 
         runnable.schedule();
@@ -757,7 +759,10 @@ impl<RM: RawMutex, RRL: RawRwLock> State<RM, RRL> {
 
     pub async fn run<T>(&self, future: impl Future<Output = T>) -> T {
         let mut runner = Runner::new(self);
+        #[cfg(feature = "std")]
         let mut rng = fastrand::Rng::new();
+        #[cfg(not(feature = "std"))]
+        let mut rng = fastrand::Rng::with_seed(0);
 
         // A future that runs tasks forever.
         let run_forever = async {
