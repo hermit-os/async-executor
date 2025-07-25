@@ -51,7 +51,7 @@ use core::panic::{RefUnwindSafe, UnwindSafe};
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use core::task::{Context, Poll, Waker};
-use std::sync::{Mutex, MutexGuard, RwLock, TryLockError};
+use lock_api::{Mutex, MutexGuard, RawMutex, RawRwLock, RwLock};
 
 use async_task::{Builder, Runnable};
 use concurrent_queue::ConcurrentQueue;
@@ -92,29 +92,33 @@ pub use static_executors::*;
 ///         drop(signal);
 ///     }));
 /// ```
-pub struct Executor<'a> {
+pub struct Executor<'a, RM: RawMutex, RRL: RawRwLock> {
     /// The executor state.
-    state: AtomicPtr<State>,
+    state: AtomicPtr<State<RM, RRL>>,
 
     /// Makes the `'a` lifetime invariant.
     _marker: PhantomData<core::cell::UnsafeCell<&'a ()>>,
 }
 
 // SAFETY: Executor stores no thread local state that can be accessed via other thread.
-unsafe impl Send for Executor<'_> {}
+unsafe impl<RM: RawMutex, RRL: RawRwLock> Send for Executor<'_, RM, RRL> {}
 // SAFETY: Executor internally synchronizes all of it's operations internally.
-unsafe impl Sync for Executor<'_> {}
+unsafe impl<RM: RawMutex, RRL: RawRwLock> Sync for Executor<'_, RM, RRL> {}
 
-impl UnwindSafe for Executor<'_> {}
-impl RefUnwindSafe for Executor<'_> {}
+impl<RM: RawMutex, RRL: RawRwLock> UnwindSafe for Executor<'_, RM, RRL> {}
+impl<RM: RawMutex, RRL: RawRwLock> RefUnwindSafe for Executor<'_, RM, RRL> {}
 
-impl fmt::Debug for Executor<'_> {
+impl<RM: RawMutex, RRL: RawRwLock> fmt::Debug for Executor<'_, RM, RRL> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         debug_executor(self, "Executor", f)
     }
 }
 
-impl<'a> Executor<'a> {
+impl<'a, RM, RRL> Executor<'a, RM, RRL>
+where
+    RM: RawMutex + Send + Sync + 'static,
+    RRL: RawRwLock + Send + Sync + 'static,
+{
     /// Creates a new executor.
     ///
     /// # Examples
@@ -361,9 +365,11 @@ impl<'a> Executor<'a> {
 
     /// Returns a pointer to the inner state.
     #[inline]
-    fn state_ptr(&self) -> *const State {
+    fn state_ptr(&self) -> *const State<RM, RRL> {
         #[cold]
-        fn alloc_state(atomic_ptr: &AtomicPtr<State>) -> *mut State {
+        fn alloc_state<RM: RawMutex, RRL: RawRwLock>(
+            atomic_ptr: &AtomicPtr<State<RM, RRL>>,
+        ) -> *mut State<RM, RRL> {
             let state = Arc::new(State::new());
             let ptr = Arc::into_raw(state).cast_mut();
             if let Err(actual) = atomic_ptr.compare_exchange(
@@ -389,7 +395,7 @@ impl<'a> Executor<'a> {
 
     /// Returns a reference to the inner state.
     #[inline]
-    fn state(&self) -> &State {
+    fn state(&self) -> &State<RM, RRL> {
         // SAFETY: So long as an Executor lives, it's state pointer will always be valid
         // when accessed through state_ptr.
         unsafe { &*self.state_ptr() }
@@ -397,7 +403,7 @@ impl<'a> Executor<'a> {
 
     // Clones the inner state Arc
     #[inline]
-    fn state_as_arc(&self) -> Arc<State> {
+    fn state_as_arc(&self) -> Arc<State<RM, RRL>> {
         // SAFETY: So long as an Executor lives, it's state pointer will always be a valid
         // Arc when accessed through state_ptr.
         let arc = unsafe { Arc::from_raw(self.state_ptr()) };
@@ -407,7 +413,7 @@ impl<'a> Executor<'a> {
     }
 }
 
-impl Drop for Executor<'_> {
+impl<RM: RawMutex, RRL: RawRwLock> Drop for Executor<'_, RM, RRL> {
     fn drop(&mut self) {
         let ptr = *self.state.get_mut();
         if ptr.is_null() {
@@ -428,7 +434,11 @@ impl Drop for Executor<'_> {
     }
 }
 
-impl<'a> Default for Executor<'a> {
+impl<'a, RM, RRL> Default for Executor<'a, RM, RRL>
+where
+    RM: RawMutex + Send + Sync + 'static,
+    RRL: RawRwLock + Send + Sync + 'static,
+{
     fn default() -> Self {
         Executor::new()
     }
@@ -450,24 +460,28 @@ impl<'a> Default for Executor<'a> {
 ///     println!("Hello world!");
 /// }));
 /// ```
-pub struct LocalExecutor<'a> {
+pub struct LocalExecutor<'a, RM: RawMutex, RRL: RawRwLock> {
     /// The inner executor.
-    inner: Executor<'a>,
+    inner: Executor<'a, RM, RRL>,
 
     /// Makes the type `!Send` and `!Sync`.
     _marker: PhantomData<Rc<()>>,
 }
 
-impl UnwindSafe for LocalExecutor<'_> {}
-impl RefUnwindSafe for LocalExecutor<'_> {}
+impl<RM: RawMutex, RRL: RawRwLock> UnwindSafe for LocalExecutor<'_, RM, RRL> {}
+impl<RM: RawMutex, RRL: RawRwLock> RefUnwindSafe for LocalExecutor<'_, RM, RRL> {}
 
-impl fmt::Debug for LocalExecutor<'_> {
+impl<RM: RawMutex, RRL: RawRwLock> fmt::Debug for LocalExecutor<'_, RM, RRL> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         debug_executor(&self.inner, "LocalExecutor", f)
     }
 }
 
-impl<'a> LocalExecutor<'a> {
+impl<'a, RM, RRL> LocalExecutor<'a, RM, RRL>
+where
+    RM: RawMutex + Send + Sync + 'static,
+    RRL: RawRwLock + Send + Sync + 'static,
+{
     /// Creates a single-threaded executor.
     ///
     /// # Examples
@@ -652,36 +666,40 @@ impl<'a> LocalExecutor<'a> {
     }
 
     /// Returns a reference to the inner executor.
-    fn inner(&self) -> &Executor<'a> {
+    fn inner(&self) -> &Executor<'a, RM, RRL> {
         &self.inner
     }
 }
 
-impl<'a> Default for LocalExecutor<'a> {
+impl<'a, RM, RRL> Default for LocalExecutor<'a, RM, RRL>
+where
+    RM: RawMutex + Send + Sync + 'static,
+    RRL: RawRwLock + Send + Sync + 'static,
+{
     fn default() -> Self {
         LocalExecutor::new()
     }
 }
 
 /// The state of a executor.
-struct State {
+struct State<RM, RRL> {
     /// The global queue.
     queue: ConcurrentQueue<Runnable>,
 
     /// Local queues created by runners.
-    local_queues: RwLock<Vec<Arc<ConcurrentQueue<Runnable>>>>,
+    local_queues: RwLock<RRL, Vec<Arc<ConcurrentQueue<Runnable>>>>,
 
     /// Set to `true` when a sleeping ticker is notified or no tickers are sleeping.
     notified: AtomicBool,
 
     /// A list of sleeping tickers.
-    sleepers: Mutex<Sleepers>,
+    sleepers: Mutex<RM, Sleepers>,
 
     /// Currently active tasks.
-    active: Mutex<Slab<Waker>>,
+    active: Mutex<RM, Slab<Waker>>,
 }
 
-impl State {
+impl<RM: RawMutex, RRL: RawRwLock> State<RM, RRL> {
     /// Creates state for a new executor.
     const fn new() -> Self {
         State {
@@ -698,8 +716,8 @@ impl State {
     }
 
     /// Returns a reference to currently active tasks.
-    fn active(&self) -> MutexGuard<'_, Slab<Waker>> {
-        self.active.lock().unwrap_or_else(|e| e.into_inner())
+    fn active(&self) -> MutexGuard<'_, RM, Slab<Waker>> {
+        self.active.lock()
     }
 
     /// Notifies a sleeping ticker.
@@ -710,7 +728,7 @@ impl State {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
-            let waker = self.sleepers.lock().unwrap().notify();
+            let waker = self.sleepers.lock().notify();
             if let Some(w) = waker {
                 w.wake();
             }
@@ -832,9 +850,9 @@ impl Sleepers {
 }
 
 /// Runs task one by one.
-struct Ticker<'a> {
+struct Ticker<'a, RM: RawMutex, RRL: RawRwLock> {
     /// The executor state.
-    state: &'a State,
+    state: &'a State<RM, RRL>,
 
     /// Set to a non-zero sleeper ID when in sleeping state.
     ///
@@ -845,9 +863,9 @@ struct Ticker<'a> {
     sleeping: usize,
 }
 
-impl Ticker<'_> {
+impl<RM: RawMutex, RRL: RawRwLock> Ticker<'_, RM, RRL> {
     /// Creates a ticker.
-    fn new(state: &State) -> Ticker<'_> {
+    fn new(state: &State<RM, RRL>) -> Ticker<'_, RM, RRL> {
         Ticker { state, sleeping: 0 }
     }
 
@@ -855,7 +873,7 @@ impl Ticker<'_> {
     ///
     /// Returns `false` if the ticker was already sleeping and unnotified.
     fn sleep(&mut self, waker: &Waker) -> bool {
-        let mut sleepers = self.state.sleepers.lock().unwrap();
+        let mut sleepers = self.state.sleepers.lock();
 
         match self.sleeping {
             // Move to sleeping state.
@@ -881,7 +899,7 @@ impl Ticker<'_> {
     /// Moves the ticker into woken state.
     fn wake(&mut self) {
         if self.sleeping != 0 {
-            let mut sleepers = self.state.sleepers.lock().unwrap();
+            let mut sleepers = self.state.sleepers.lock();
             sleepers.remove(self.sleeping);
 
             self.state
@@ -925,11 +943,11 @@ impl Ticker<'_> {
     }
 }
 
-impl Drop for Ticker<'_> {
+impl<RM: RawMutex, RRL: RawRwLock> Drop for Ticker<'_, RM, RRL> {
     fn drop(&mut self) {
         // If this ticker is in sleeping state, it must be removed from the sleepers list.
         if self.sleeping != 0 {
-            let mut sleepers = self.state.sleepers.lock().unwrap();
+            let mut sleepers = self.state.sleepers.lock();
             let notified = sleepers.remove(self.sleeping);
 
             self.state
@@ -948,12 +966,12 @@ impl Drop for Ticker<'_> {
 /// A worker in a work-stealing executor.
 ///
 /// This is just a ticker that also has an associated local queue for improved cache locality.
-struct Runner<'a> {
+struct Runner<'a, RM: RawMutex, RRL: RawRwLock> {
     /// The executor state.
-    state: &'a State,
+    state: &'a State<RM, RRL>,
 
     /// Inner ticker.
-    ticker: Ticker<'a>,
+    ticker: Ticker<'a, RM, RRL>,
 
     /// The local queue.
     local: Arc<ConcurrentQueue<Runnable>>,
@@ -962,20 +980,16 @@ struct Runner<'a> {
     ticks: usize,
 }
 
-impl Runner<'_> {
+impl<RM: RawMutex, RRL: RawRwLock> Runner<'_, RM, RRL> {
     /// Creates a runner and registers it in the executor state.
-    fn new(state: &State) -> Runner<'_> {
+    fn new(state: &State<RM, RRL>) -> Runner<'_, RM, RRL> {
         let runner = Runner {
             state,
             ticker: Ticker::new(state),
             local: Arc::new(ConcurrentQueue::bounded(512)),
             ticks: 0,
         };
-        state
-            .local_queues
-            .write()
-            .unwrap()
-            .push(runner.local.clone());
+        state.local_queues.write().push(runner.local.clone());
         runner
     }
 
@@ -996,7 +1010,7 @@ impl Runner<'_> {
                 }
 
                 // Try stealing from other runners.
-                let local_queues = self.state.local_queues.read().unwrap();
+                let local_queues = self.state.local_queues.read();
 
                 // Pick a random starting point in the iterator list and rotate the list.
                 let n = local_queues.len();
@@ -1034,13 +1048,12 @@ impl Runner<'_> {
     }
 }
 
-impl Drop for Runner<'_> {
+impl<RM: RawMutex, RRL: RawRwLock> Drop for Runner<'_, RM, RRL> {
     fn drop(&mut self) {
         // Remove the local queue.
         self.state
             .local_queues
             .write()
-            .unwrap()
             .retain(|local| !Arc::ptr_eq(local, &self.local));
 
         // Re-schedule remaining tasks in the local queue.
@@ -1073,7 +1086,11 @@ fn steal<T>(src: &ConcurrentQueue<T>, dest: &ConcurrentQueue<T>) {
 }
 
 /// Debug implementation for `Executor` and `LocalExecutor`.
-fn debug_executor(executor: &Executor<'_>, name: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+fn debug_executor<RM: RawMutex, RRL: RawRwLock>(
+    executor: &Executor<'_, RM, RRL>,
+    name: &str,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
     // Get a reference to the state.
     let ptr = executor.state.load(Ordering::Acquire);
     if ptr.is_null() {
@@ -1098,45 +1115,46 @@ fn debug_executor(executor: &Executor<'_>, name: &str, f: &mut fmt::Formatter<'_
 }
 
 /// Debug implementation for `Executor` and `LocalExecutor`.
-fn debug_state(state: &State, name: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+fn debug_state<RM: RawMutex, RRL: RawRwLock>(
+    state: &State<RM, RRL>,
+    name: &str,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
     /// Debug wrapper for the number of active tasks.
-    struct ActiveTasks<'a>(&'a Mutex<Slab<Waker>>);
+    struct ActiveTasks<'a, RM>(&'a Mutex<RM, Slab<Waker>>);
 
-    impl fmt::Debug for ActiveTasks<'_> {
+    impl<RM: RawMutex> fmt::Debug for ActiveTasks<'_, RM> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             match self.0.try_lock() {
-                Ok(lock) => fmt::Debug::fmt(&lock.len(), f),
-                Err(TryLockError::WouldBlock) => f.write_str("<locked>"),
-                Err(TryLockError::Poisoned(err)) => fmt::Debug::fmt(&err.into_inner().len(), f),
+                Some(lock) => fmt::Debug::fmt(&lock.len(), f),
+                None => f.write_str("<locked>"),
             }
         }
     }
 
     /// Debug wrapper for the local runners.
-    struct LocalRunners<'a>(&'a RwLock<Vec<Arc<ConcurrentQueue<Runnable>>>>);
+    struct LocalRunners<'a, RRL>(&'a RwLock<RRL, Vec<Arc<ConcurrentQueue<Runnable>>>>);
 
-    impl fmt::Debug for LocalRunners<'_> {
+    impl<RRL: RawRwLock> fmt::Debug for LocalRunners<'_, RRL> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             match self.0.try_read() {
-                Ok(lock) => f
+                Some(lock) => f
                     .debug_list()
                     .entries(lock.iter().map(|queue| queue.len()))
                     .finish(),
-                Err(TryLockError::WouldBlock) => f.write_str("<locked>"),
-                Err(TryLockError::Poisoned(_)) => f.write_str("<poisoned>"),
+                None => f.write_str("<locked>"),
             }
         }
     }
 
     /// Debug wrapper for the sleepers.
-    struct SleepCount<'a>(&'a Mutex<Sleepers>);
+    struct SleepCount<'a, RM>(&'a Mutex<RM, Sleepers>);
 
-    impl fmt::Debug for SleepCount<'_> {
+    impl<RM: RawMutex> fmt::Debug for SleepCount<'_, RM> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             match self.0.try_lock() {
-                Ok(lock) => fmt::Debug::fmt(&lock.count, f),
-                Err(TryLockError::WouldBlock) => f.write_str("<locked>"),
-                Err(TryLockError::Poisoned(_)) => f.write_str("<poisoned>"),
+                Some(lock) => fmt::Debug::fmt(&lock.count, f),
+                None => f.write_str("<locked>"),
             }
         }
     }
@@ -1184,17 +1202,21 @@ impl<Fut: Future, Cleanup: FnMut()> Future for AsyncCallOnDrop<Fut, Cleanup> {
     }
 }
 
-fn _ensure_send_and_sync() {
+fn _ensure_send_and_sync<RM, RRL>()
+where
+    RM: RawMutex + Send + Sync + 'static,
+    RRL: RawRwLock + Send + Sync + 'static,
+{
     use futures_lite::future::pending;
 
     fn is_send<T: Send>(_: T) {}
     fn is_sync<T: Sync>(_: T) {}
     fn is_static<T: 'static>(_: T) {}
 
-    is_send::<Executor<'_>>(Executor::new());
-    is_sync::<Executor<'_>>(Executor::new());
+    is_send::<Executor<'_, RM, RRL>>(Executor::new());
+    is_sync::<Executor<'_, RM, RRL>>(Executor::new());
 
-    let ex = Executor::new();
+    let ex = Executor::<'_, RM, RRL>::new();
     is_send(ex.run(pending::<()>()));
     is_sync(ex.run(pending::<()>()));
     is_send(ex.tick());
