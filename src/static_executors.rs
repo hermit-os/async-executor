@@ -204,9 +204,10 @@ where
         &'static self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Task<T> {
-        let (runnable, task) = Builder::new()
-            .propagate_panic(true)
-            .spawn(|()| future, self.schedule());
+        let builder = Builder::new();
+        #[cfg(feature = "std")]
+        let builder = builder.propagate_panic(true);
+        let (runnable, task) = builder.spawn(|()| future, self.schedule());
         runnable.schedule();
         task
     }
@@ -221,6 +222,9 @@ where
         &'static self,
         future: impl Future<Output = T> + Send + 'a,
     ) -> Task<T> {
+        let builder = Builder::new();
+        #[cfg(feature = "std")]
+        let builder = builder.propagate_panic(true);
         // SAFETY:
         //
         // - `future` is `Send`
@@ -229,11 +233,7 @@ where
         // - `self.schedule()` is `Send`, `Sync` and `'static`, as checked below.
         //    Therefore we do not need to worry about what is done with the
         //    `Waker`.
-        let (runnable, task) = unsafe {
-            Builder::new()
-                .propagate_panic(true)
-                .spawn_unchecked(|()| future, self.schedule())
-        };
+        let (runnable, task) = unsafe { builder.spawn_unchecked(|()| future, self.schedule()) };
         runnable.schedule();
         task
     }
@@ -395,23 +395,10 @@ where
     /// });
     /// ```
     pub fn spawn<T: 'static>(&'static self, future: impl Future<Output = T> + 'static) -> Task<T> {
+        #[cfg(feature = "std")]
         let (runnable, task) = Builder::new()
             .propagate_panic(true)
             .spawn_local(|()| future, self.schedule());
-        runnable.schedule();
-        task
-    }
-
-    /// Spawns a non-`'static` task onto the executor.
-    ///
-    /// ## Safety
-    ///
-    /// The caller must ensure that the returned task terminates
-    /// or is cancelled before the end of 'a.
-    pub unsafe fn spawn_scoped<'a, T: 'a>(
-        &'static self,
-        future: impl Future<Output = T> + 'a,
-    ) -> Task<T> {
         // SAFETY:
         //
         // - `future` is not `Send` but `StaticLocalExecutor` is `!Sync`,
@@ -426,11 +413,41 @@ where
         // - `self.schedule()` is `Send`, `Sync` and `'static`, as checked below.
         //    Therefore we do not need to worry about what is done with the
         //    `Waker`.
-        let (runnable, task) = unsafe {
-            Builder::new()
-                .propagate_panic(true)
-                .spawn_unchecked(|()| future, self.schedule())
-        };
+        #[cfg(not(feature = "std"))]
+        let (runnable, task) =
+            unsafe { Builder::new().spawn_unchecked(|()| future, self.schedule()) };
+        runnable.schedule();
+        task
+    }
+
+    /// Spawns a non-`'static` task onto the executor.
+    ///
+    /// ## Safety
+    ///
+    /// The caller must ensure that the returned task terminates
+    /// or is cancelled before the end of 'a.
+    pub unsafe fn spawn_scoped<'a, T: 'a>(
+        &'static self,
+        future: impl Future<Output = T> + 'a,
+    ) -> Task<T> {
+        let builder = Builder::new();
+        #[cfg(feature = "std")]
+        let builder = builder.propagate_panic(true);
+        // SAFETY:
+        //
+        // - `future` is not `Send` but `StaticLocalExecutor` is `!Sync`,
+        //   `try_tick`, `tick` and `run` can only be called from the origin
+        //    thread of the `StaticLocalExecutor`. Similarly, `spawn_scoped` can only
+        //    be called from the origin thread, ensuring that `future` and the executor
+        //    share the same origin thread. The `Runnable` can be scheduled from other
+        //    threads, but because of the above `Runnable` can only be called or
+        //    dropped on the origin thread.
+        // - `future` is not `'static`, but the caller guarantees that the
+        //    task, and thus its `Runnable` must not live longer than `'a`.
+        // - `self.schedule()` is `Send`, `Sync` and `'static`, as checked below.
+        //    Therefore we do not need to worry about what is done with the
+        //    `Waker`.
+        let (runnable, task) = unsafe { builder.spawn_unchecked(|()| future, self.schedule()) };
         runnable.schedule();
         task
     }
